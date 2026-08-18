@@ -1,0 +1,668 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width,initial-scale=1.0,viewport-fit=cover,maximum-scale=1.0,user-scalable=no">
+<title>K8s 复盘器</title>
+<style>
+:root{
+  --ink:#0f1720;--ink-2:#16212c;--panel:#1b2733;--line:#2b3a49;--line-soft:#22303d;
+  --text:#dde5ec;--text-dim:#8ea0b0;--text-faint:#5f7385;
+  --signal:#4fd1c5;--signal-dim:#2f8b83;--warn:#e8a33d;--fail:#e0655b;--ok:#7bc96f;
+  --mono:ui-monospace,'JetBrains Mono',Menlo,Consolas,monospace;
+  --sans:'PingFang SC','Hiragino Sans GB','Microsoft YaHei',system-ui,sans-serif;
+  --nav:64px;
+}
+*{box-sizing:border-box;-webkit-tap-highlight-color:transparent}
+html,body{margin:0;padding:0;background:var(--ink);color:var(--text);
+  font-family:var(--sans);font-size:16px;line-height:1.75;
+  -webkit-font-smoothing:antialiased;overscroll-behavior:none}
+body{padding-bottom:calc(var(--nav) + env(safe-area-inset-bottom))}
+
+/* ---------- top bar ---------- */
+#top{position:sticky;top:0;z-index:50;background:rgba(15,23,32,.94);
+  backdrop-filter:blur(12px);border-bottom:1px solid var(--line);
+  padding:calc(env(safe-area-inset-top) + 12px) 16px 12px}
+#top h1{margin:0;font-size:17px;font-weight:700;letter-spacing:-.01em}
+#top .sub{margin:2px 0 0;font-family:var(--mono);font-size:11px;
+  letter-spacing:.12em;text-transform:uppercase;color:var(--signal-dim)}
+
+/* ---------- content ---------- */
+main{padding:20px 16px 40px;max-width:720px;margin:0 auto}
+.view{display:none}.view.on{display:block}
+
+h2{font-size:21px;font-weight:700;margin:0 0 6px;letter-spacing:-.01em}
+.lede{color:var(--text-dim);font-size:14.5px;margin:0 0 24px}
+h3{font-size:16px;font-weight:650;margin:32px 0 12px;padding-left:11px;
+  border-left:3px solid var(--signal-dim)}
+h4{font-size:14.5px;font-weight:650;margin:22px 0 8px}
+p{margin:0 0 13px;font-size:15px}
+ul,ol{margin:0 0 13px;padding-left:20px}li{margin-bottom:6px;font-size:14.5px}
+code{font-family:var(--mono);font-size:13px;background:var(--ink-2);
+  border:1px solid var(--line-soft);border-radius:4px;padding:1px 5px;color:var(--signal)}
+pre{font-family:var(--mono);font-size:12.5px;line-height:1.7;background:var(--ink-2);
+  border:1px solid var(--line);border-radius:8px;padding:14px;overflow-x:auto;margin:0 0 12px;
+  -webkit-overflow-scrolling:touch}
+pre code{background:none;border:none;padding:0;color:inherit;font-size:inherit}
+.cmt{color:var(--text-faint)}.hl{color:var(--warn)}
+.bad{color:var(--fail);font-weight:600}.good{color:var(--ok);font-weight:600}
+
+.box{border-left:3px solid var(--line);background:var(--ink-2);padding:14px 15px;
+  border-radius:0 8px 8px 0;margin:18px 0;font-size:14px;line-height:1.7}
+.box p:last-child{margin-bottom:0}
+.box .tag{display:block;font-family:var(--mono);font-size:10.5px;letter-spacing:.14em;
+  text-transform:uppercase;margin-bottom:7px}
+.box.key{border-left-color:var(--signal)}.box.key .tag{color:var(--signal)}
+.box.trap{border-left-color:var(--fail)}.box.trap .tag{color:var(--fail)}
+.box.you{border-left-color:var(--warn)}.box.you .tag{color:var(--warn)}
+
+table{width:100%;border-collapse:collapse;margin:4px 0 20px;font-size:13.5px;display:block;
+  overflow-x:auto;white-space:nowrap}
+th{text-align:left;font-family:var(--mono);font-size:10.5px;letter-spacing:.1em;
+  text-transform:uppercase;color:var(--text-faint);font-weight:500;
+  padding:8px 14px 8px 0;border-bottom:1px solid var(--line)}
+td{padding:10px 14px 10px 0;border-bottom:1px solid var(--line-soft);
+  vertical-align:top;color:var(--text-dim)}
+td:first-child{font-family:var(--mono);color:var(--signal)}
+td b,th b{color:var(--text)}
+
+/* ---------- error cards (易错点) ---------- */
+.err{border:1px solid var(--line);border-radius:10px;margin:0 0 12px;overflow:hidden;
+  background:var(--panel)}
+.err-h{padding:14px 15px;cursor:pointer;display:flex;gap:11px;align-items:flex-start}
+.err-h .no{flex:0 0 24px;height:24px;border-radius:6px;background:rgba(224,101,91,.14);
+  border:1px solid var(--fail);color:var(--fail);font-family:var(--mono);font-size:11px;
+  display:flex;align-items:center;justify-content:center;margin-top:1px}
+.err-h .t{flex:1 1 auto;min-width:0}
+.err-h .t b{display:block;font-size:14.5px;font-weight:650;color:var(--text);line-height:1.5}
+.err-h .t span{display:block;font-family:var(--mono);font-size:11.5px;color:var(--text-faint);
+  margin-top:3px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.err-h .car{flex:0 0 14px;color:var(--text-faint);font-family:var(--mono);font-size:11px;
+  margin-top:5px;transition:transform .15s}
+.err.open .err-h .car{transform:rotate(180deg)}
+.err-b{display:none;padding:0 15px 16px;border-top:1px solid var(--line-soft)}
+.err.open .err-b{display:block}
+.err-b .lb{font-family:var(--mono);font-size:10.5px;letter-spacing:.12em;text-transform:uppercase;
+  color:var(--text-faint);margin:14px 0 6px}
+.err-b .wrong{font-family:var(--mono);font-size:12.5px;color:var(--fail);
+  background:rgba(224,101,91,.08);border-radius:6px;padding:9px 11px;overflow-x:auto;
+  white-space:pre;margin:0 0 4px}
+.err-b .why{font-size:14px;color:var(--text-dim);line-height:1.7;margin:0}
+.err-b .why b{color:var(--text)}
+
+/* ---------- quiz ---------- */
+.q{border:1px solid var(--line);border-radius:10px;padding:17px 16px;margin:0 0 13px;
+  background:var(--ink-2)}
+.q .qn{font-family:var(--mono);font-size:10.5px;letter-spacing:.13em;color:var(--signal-dim);
+  margin:0 0 9px;text-transform:uppercase}
+.q .qt{font-size:15px;font-weight:600;margin:0 0 14px;line-height:1.6}
+.opts{display:flex;flex-direction:column;gap:8px}
+.opt{border:1px solid var(--line);border-radius:8px;padding:12px 14px;
+  font-size:14px;color:var(--text-dim);background:var(--panel);line-height:1.5}
+.opt:active{border-color:var(--signal-dim)}
+.opt.ok{border-color:var(--ok);color:var(--text);background:rgba(123,201,111,.09)}
+.opt.no{border-color:var(--fail);color:var(--text);background:rgba(224,101,91,.09)}
+.opt.rev{border-color:var(--ok)}
+.exp{display:none;margin:13px 0 0;padding:12px 13px;border-left:3px solid var(--signal-dim);
+  background:var(--ink);border-radius:0 6px 6px 0;font-size:13.5px;color:var(--text-dim);line-height:1.65}
+.exp.show{display:block}.exp b{color:var(--text)}
+#sc{margin:16px 0 0;font-family:var(--mono);font-size:12.5px;color:var(--text-faint);
+  text-align:center;padding:14px;border:1px solid var(--line);border-radius:8px}
+
+/* ---------- flashcards ---------- */
+#fc{perspective:1200px;margin:0 0 16px}
+#fc-inner{position:relative;min-height:290px;border:1px solid var(--line);border-radius:12px;
+  background:var(--panel);padding:24px 20px;display:flex;flex-direction:column;
+  justify-content:center;text-align:center}
+#fc-q{font-size:17px;font-weight:650;line-height:1.6;margin:0}
+#fc-a{display:none;font-size:14.5px;color:var(--text-dim);line-height:1.75;
+  margin:18px 0 0;padding-top:18px;border-top:1px solid var(--line-soft);text-align:left}
+#fc-a.show{display:block}
+#fc-a b{color:var(--signal)}
+#fc-meta{font-family:var(--mono);font-size:10.5px;letter-spacing:.12em;text-transform:uppercase;
+  color:var(--text-faint);margin:0 0 16px}
+.btns{display:flex;gap:10px}
+.btn{flex:1 1 0;padding:14px;border-radius:9px;border:1px solid var(--line);
+  background:var(--ink-2);color:var(--text-dim);font-family:var(--sans);font-size:14.5px;
+  font-weight:600;text-align:center}
+.btn:active{background:var(--panel)}
+.btn.pri{background:var(--signal-dim);border-color:var(--signal-dim);color:#06231f}
+
+/* ---------- notebook ---------- */
+#nbin{width:100%;min-height:78px;background:var(--ink-2);color:var(--text);
+  border:1px solid var(--line);border-radius:9px;padding:12px;
+  font-family:var(--sans);font-size:15px;line-height:1.6;resize:vertical}
+#nbin:focus{outline:2px solid var(--signal-dim);outline-offset:1px}
+#nblist{list-style:none;padding:0;margin:18px 0 0}
+#nblist li{font-size:14px;color:var(--text-dim);padding:13px 34px 13px 0;position:relative;
+  border-bottom:1px solid var(--line-soft);line-height:1.6}
+#nblist li .dt{display:block;font-family:var(--mono);font-size:10.5px;color:var(--text-faint);
+  margin-top:5px}
+#nblist li .x{position:absolute;right:0;top:11px;color:var(--text-faint);
+  font-family:var(--mono);font-size:18px;padding:2px 6px}
+
+/* ---------- bottom nav ---------- */
+#nav{position:fixed;left:0;right:0;bottom:0;z-index:60;display:flex;
+  background:rgba(15,23,32,.96);backdrop-filter:blur(12px);
+  border-top:1px solid var(--line);padding-bottom:env(safe-area-inset-bottom)}
+#nav button{flex:1 1 0;background:none;border:none;padding:11px 2px 9px;
+  color:var(--text-faint);font-family:var(--sans);font-size:10.5px;
+  display:flex;flex-direction:column;align-items:center;gap:4px}
+#nav button .ic{font-size:17px;line-height:1}
+#nav button.on{color:var(--signal)}
+</style>
+</head>
+<body>
+
+<div id="top">
+  <h1 id="ttl">Deployment</h1>
+  <p class="sub" id="tsub">冲刺 1 · 第一章</p>
+</div>
+
+<main>
+
+<!-- ============ 1 · DEPLOYMENT ============ -->
+<div class="view on" id="v-dep">
+  <h2>Deployment</h2>
+  <p class="lede">你封存的第一个知识点。核心不是字段表，是<b>三层嵌套的形状</b>和<b>探针的真正作用</b>。</p>
+
+  <h3>四层骨架</h3>
+  <pre><code>apiVersion: apps/v1     <span class="cmt"># 不是 v1！Deployment 属于 apps 组</span>
+kind: Deployment
+metadata:               <span class="cmt"># 这个对象自己的名字</span>
+spec:                   <span class="cmt"># 期望状态</span></code></pre>
+
+  <h3>为什么是三层嵌套</h3>
+  <p>这是 Deployment 最容易写错的地方。记住一句话：<b>template 里面必须长得跟一个完整的 Pod 一模一样。</b></p>
+  <pre><code>spec:
+  replicas: 3
+  selector:
+    matchLabels:        <span class="cmt"># ← 三层：selector → matchLabels → 标签</span>
+      app: ng
+  template:             <span class="cmt"># ← Pod 模板</span>
+    metadata:
+      labels:           <span class="cmt"># ← 必须有，且要被上面选中</span>
+        app: ng
+    spec:               <span class="cmt"># ← 再来一层 spec，因为 Pod 也有 spec</span>
+      containers:
+      - name: ng
+        image: nginx:alpine</code></pre>
+
+  <div class="box key">
+    <span class="tag">模具原理</span>
+    <p><b>template 是模具，不是具体的 Pod。</b>所以模具上只能刻「可以重复的东西」。</p>
+    <p>刻死 <code>name</code> 会让 3 个 Pod 同名——非法。刻 <code>labels</code> 没问题，因为标签本来就允许一堆人共用。</p>
+    <p>Pod 的名字由 Deployment 自动生成：<code>web1-&lt;模板hash&gt;-&lt;随机5位&gt;</code>。</p>
+  </div>
+
+  <h3>requests 与 limits</h3>
+  <table>
+    <tr><th>字段</th><th>决定什么</th><th>超了会怎样</th></tr>
+    <tr><td>requests</td><td><b>调度</b>——调度器按它找有空间的节点</td><td>凑不出资源 → Pod 一直 Pending</td></tr>
+    <tr><td>limits</td><td><b>上限</b>——运行时的硬天花板</td><td>内存超 → <b>OOMKilled</b>；CPU 超 → 被限流，不杀</td></tr>
+  </table>
+  <div class="box trap">
+    <span class="tag">别说反</span>
+    <p>一个管<b>调度</b>，一个管<b>杀进程</b>。说反了很致命——面试常问。</p>
+    <p>另外注意：<b>CPU 超限只降速不杀，内存超限直接杀。</b>两种资源的处理方式不一样。</p>
+  </div>
+
+  <h3>探针：readiness vs liveness</h3>
+  <table>
+    <tr><th></th><th>失败后果</th><th>容器</th></tr>
+    <tr><td>readinessProbe</td><td>从 Endpoints 名单摘掉，不接流量</td><td><b>继续活着</b></td></tr>
+    <tr><td>livenessProbe</td><td><b>杀掉重启</b></td><td>被重建</td></tr>
+  </table>
+  <pre><code>readinessProbe:
+  httpGet:
+    path: /
+    port: 80
+  initialDelaySeconds: 5    <span class="cmt"># 启动后等 5 秒才开始探</span>
+  periodSeconds: 10         <span class="cmt"># 之后每 10 秒一次</span></code></pre>
+
+  <div class="box key">
+    <span class="tag">readiness 真正的价值（面试加分点）</span>
+    <p>不只是「不接流量」——<b>它是滚动更新的安全阀。</b></p>
+    <p>Deployment 的逻辑是：起 1 个新 Pod → <b>等它 Ready</b> → 才删 1 个旧的。新 Pod 永远不 Ready，整条流水线就卡住，<b>旧 Pod 一个都不会死，线上服务完全不受影响。</b></p>
+    <p>没有它，K8s 会认为新 Pod 一 Running 就成功，欢快地删光健康的旧 Pod，然后服务 100% 挂掉。</p>
+  </div>
+
+  <h3>你亲手制造过的故障</h3>
+  <div class="box you">
+    <span class="tag">实验记录 · busybox</span>
+    <p>把镜像换成 busybox 但没写 <code>command</code>，Pod 状态变成 <code>Completed</code>，RESTARTS 一路涨。</p>
+    <p><b>Completed = 容器正常退出了</b>（busybox 默认 <code>sh</code>，没有输入就立刻结束）。对 Job 是成功，对 Deployment 是灾难——它会不停重建，最后 CrashLoopBackOff。</p>
+    <p>记住区别：<b>Error = 崩了（退出码非 0）；Completed = 干完活退出了。</b></p>
+  </div>
+  <div class="box you">
+    <span class="tag">实验记录 · 探针路径打错</span>
+    <p>path 改成 <code>/buhaoyisi</code>，看到 <code>0/1 Running</code>、RESTARTS = 0，同时<b>滚动更新卡住</b>：新 ReplicaSet 1 个 Pod 不就绪，旧 ReplicaSet 3 个全活着。</p>
+  </div>
+</div>
+
+<!-- ============ 2 · SERVICE ============ -->
+<div class="view" id="v-svc">
+  <h2>Service</h2>
+  <p class="lede">核心不是 YAML 怎么写，是<b>「Service 不是一个东西，是一句被翻译成内核规则的话」</b>。</p>
+
+  <h3>为什么需要它</h3>
+  <p>Pod IP 会变、会消失、有好几个不知道用哪个。Service 给你一个<b>永不改变的虚拟地址</b>，自动分发到当前<b>就绪</b>的那批 Pod。</p>
+  <div class="box key">
+    <span class="tag">外卖店比喻</span>
+    <p>三个厨师 = Pod。你不会把三个厨师的手机号印在传单上，而是印一个<b>总机号</b>。</p>
+    <p>但这个总机号<b>不是一部真的电话</b>——是整栋楼的交换机里预先写好的一条规则：「凡拨这个号的，直接接到这三个分机之一」。</p>
+  </div>
+
+  <h3>整条链路的四个角色</h3>
+  <table>
+    <tr><th>角色</th><th>职责</th><th>坏了会怎样</th></tr>
+    <tr><td>Service 对象</td><td>一句声明，存在 etcd 里</td><td>selector 写错 → 名单空</td></tr>
+    <tr><td>EndpointSlice<br>Controller</td><td>算出「匹配 <b>且已就绪</b>」的 IP 名单</td><td>Pod 没就绪 → IP 不进名单</td></tr>
+    <tr><td>kube-proxy</td><td><b>只写内核规则，不碰数据包</b></td><td>它挂了 → 名单对但流量不通</td></tr>
+    <tr><td>netfilter</td><td>真正改写数据包地址</td><td>转发到已不存在的 Pod</td></tr>
+  </table>
+
+  <h3>一个包的旅程（口试必背）</h3>
+  <pre><code>1. wget svc:80
+   → DNS 答：10.43.86.194
+
+2. 包发出，目标 = 10.43.86.194:80
+   → 这是<span class="hl">假地址</span>，没有网卡有它
+
+3. 包进内核，规则命中
+   → 匹配条件 = 目标IP <span class="hl">+ 目标端口</span>
+
+4. <span class="hl">DNAT</span>：目标改写成 10.42.0.204:80
+   → 掷骰子随机挑一个后端
+
+5. 送到 Pod，nginx 收到
+   → nginx 完全不知道 Service 存在</code></pre>
+  <div class="box trap">
+    <span class="tag">主语必须是内核</span>
+    <p>说「ClusterIP 转发流量」是错的。<b>ClusterIP 什么都没做</b>——它是被匹配的一串数字，全程被动。</p>
+    <p>做事的是<b>内核</b>：规则命中、掷骰子、改写地址。</p>
+  </div>
+
+  <h3>三个 port</h3>
+  <table>
+    <tr><th>字段</th><th>归谁</th><th>写错了</th></tr>
+    <tr><td>nodePort</td><td>节点主机（30000–32767）</td><td>超范围 → <b>apply 报错</b></td></tr>
+    <tr><td>port</td><td>Service 自己，你随便定</td><td>基本不会错</td></tr>
+    <tr><td>targetPort</td><td><b>容器里的程序说了算</b></td><td><b>不报错，但访问不通</b></td></tr>
+  </table>
+  <div class="box key">
+    <span class="tag">一句话记死</span>
+    <p><b>nodePort 是大门，port 是前台，targetPort 是工位。</b></p>
+    <p>大门可以不开（ClusterIP 就没有），前台号码随便定，<b>但工位号错了人就永远送不到</b>。</p>
+  </div>
+
+  <h3>为什么 port 必须有（你问过的最好的问题）</h3>
+  <div class="box key">
+    <span class="tag">port 不是被监听的，是被匹配的</span>
+    <p>内核规则的匹配条件是「目标IP <b>+</b> 目标端口」两个一起。没有 port，规则不知道哪些包该改写。</p>
+    <p>所以同一个 ClusterIP，<code>:80</code> 和 <code>:443</code> 可以指向完全不同的容器端口——这就是 <code>ports</code> 为什么是数组。</p>
+  </div>
+
+  <h3>四种 type 是递进的</h3>
+  <table>
+    <tr><th>type</th><th>谁能访问</th></tr>
+    <tr><td>ClusterIP</td><td>只有集群内部（<b>默认，占九成用量</b>）</td></tr>
+    <tr><td>NodePort</td><td>ClusterIP + 每台节点的 IP:端口</td></tr>
+    <tr><td>LoadBalancer</td><td>NodePort + 云厂商公网 IP</td></tr>
+    <tr><td>ExternalName</td><td>不转发，只做域名映射</td></tr>
+  </table>
+  <p>NodePort <b>同时也是</b> ClusterIP——你自己的输出就是证据：NodePort 类型的 Service 照样有 CLUSTER-IP。在 iptables 里，两者最后跳到<b>同一条 KUBE-SVC 链</b>，只是入口不同。</p>
+
+  <h3>选哪个 Pod：内核掷骰子</h3>
+  <pre><code>--probability <span class="hl">0.33333</span>  → Pod A
+--probability <span class="hl">0.50000</span>  → Pod B
+（兜底）              → Pod C</code></pre>
+  <p>为什么第二条是 0.5？<b>因为规则是顺序匹配的</b>——第一条命中 33.3% 就跳走了，剩下 66.7% 才走到第二条，1/3 ÷ 2/3 = 0.5。</p>
+  <div class="box trap">
+    <span class="tag">长连接的坑</span>
+    <p><b>DNAT 只在建连接时发生一次。</b>短连接每次请求重新掷骰子，分布均匀；gRPC 长连接连一次用很久，10 个连接分 3 个 Pod 很容易变成 7:2:1，<b>而且扩容救不了</b>——新 Pod 起来了但没有新连接进来。</p>
+  </div>
+
+  <h3>解耦：Service 和 Deployment 互不认识</h3>
+  <p>两份 YAML 里都不出现对方的名字，唯一联系是<b>碰巧筛中同一批 Pod</b>。由此可以做到：</p>
+  <ul>
+    <li><b>灰度发布</b>——v1/v2 两个 Deployment 的 Pod 都戴同一标签，流量按副本数比例自动分配，Service 一个字不改</li>
+    <li><b>顺序无关</b>——先建 Service 再建 Deployment 完全可以</li>
+    <li><b>一批 Pod 两种暴露</b>——一个 ClusterIP 对内，一个 NodePort 对外</li>
+  </ul>
+</div>
+
+<!-- ============ 3 · 易错点 ============ -->
+<div class="view" id="v-err">
+  <h2>你的易错点</h2>
+  <p class="lede">全部来自你自己写错过的地方。<b>点开看原因，不要只看答案。</b></p>
+  <div id="errbox"></div>
+</div>
+
+<!-- ============ 4 · 排查 ============ -->
+<div class="view" id="v-fix">
+  <h2>四步排查</h2>
+  <p class="lede">Service 不通时按这个顺序走，<b>每一步淘汰一整段链路</b>。面试必问。</p>
+
+  <h3>第 1 步 · 名单里有什么</h3>
+  <pre><code>kubectl get endpoints svc -n lab</code></pre>
+  <div class="box trap">
+    <span class="tag">你踩过的坑</span>
+    <p>别加 <code>-l kubernetes.io/service-name=svc</code>——<b>这个标签只存在于 EndpointSlice，Endpoints 资源没有它。</b>加了会返回 No resources found，看起来像「名单为空」，其实是<b>你问错了问题</b>。</p>
+    <p>教训：<b>命令没报错 ≠ 命令做了你以为的事。</b></p>
+  </div>
+
+  <h3>名单的三种状态</h3>
+  <table>
+    <tr><th>状态</th><th>断在哪</th><th>下一步</th></tr>
+    <tr><td>空的</td><td>Service ↔ Pod</td><td>比对 selector 和 labels；或查 Pod 是否就绪</td></tr>
+    <tr><td>有 IP<br><b>端口不对</b></td><td>targetPort 填错</td><td>确认容器真正监听哪个端口</td></tr>
+    <tr><td>有 IP<br>端口也对</td><td>更下游</td><td>查 kube-proxy、直连 Pod IP 测试</td></tr>
+  </table>
+
+  <div class="box key">
+    <span class="tag">最重要的一条经验</span>
+    <p><b>「名单为空」和「targetPort 填错」，客户端报错完全一样——都是 Connection refused。</b></p>
+    <p>所以<b>报错本身没有诊断价值</b>。这正是为什么第一条命令永远是查 endpoints——它是唯一能把这两种情况分开的地方。</p>
+  </div>
+
+  <h3>第 2 步 · 名单为什么空</h3>
+  <pre><code>kubectl get svc svc -n lab -o jsonpath='{.spec.selector}'
+kubectl get pods -n lab --show-labels</code></pre>
+  <ul>
+    <li>标签对不上 → 改 selector 或 labels</li>
+    <li>标签对得上但 Pod 是 <code>0/1</code> → <b>探针没过</b>，就绪才进名单</li>
+  </ul>
+
+  <h3>第 3 步 · 容器自己通不通</h3>
+  <pre><code>kubectl exec -n lab &lt;pod&gt; -- wget -qO- localhost:80</code></pre>
+  <p>容器内自己都不通 → <b>问题在应用，不在 K8s</b>。</p>
+
+  <h3>第 4 步 · 绕过 Service 直连</h3>
+  <pre><code>kubectl run tmp -n lab --rm -it \
+  --image=busybox:1.36 --restart=Never -- sh
+
+wget -qO- 10.42.0.204:80   <span class="cmt"># 直连 Pod</span>
+wget -qO- svc:80           <span class="cmt"># 走 Service</span></code></pre>
+  <table>
+    <tr><th>直连</th><th>走 Service</th><th>结论</th></tr>
+    <tr><td>通</td><td>不通</td><td>问题在 kube-proxy / 内核规则</td></tr>
+    <tr><td>不通</td><td>不通</td><td>问题在 Pod 本身或 CNI</td></tr>
+  </table>
+
+  <h3>常用参数速查</h3>
+  <table>
+    <tr><th>参数</th><th>作用</th></tr>
+    <tr><td>-o wide</td><td>多显示 IP、所在节点</td></tr>
+    <tr><td>--show-labels</td><td>显示每个 Pod 真实的标签</td></tr>
+    <tr><td>-o jsonpath=</td><td>只取某个字段，排查时比 -o yaml 好用</td></tr>
+    <tr><td>-w</td><td>watch，持续打印变化</td></tr>
+    <tr><td>-A</td><td>所有 namespace</td></tr>
+    <tr><td>--dry-run=server</td><td>送到 API Server 校验但不真建</td></tr>
+    <tr><td>--rm -it</td><td>一次性容器，退出即删</td></tr>
+    <tr><td>--restart=Never</td><td>建裸 Pod，不建 Deployment</td></tr>
+    <tr><td>cat -A</td><td>看隐形字符：^I 是 Tab（非法）</td></tr>
+  </table>
+</div>
+
+<!-- ============ 5 · 闪卡 ============ -->
+<div class="view" id="v-card">
+  <h2>闪卡</h2>
+  <p class="lede">先在心里答，再翻面。<b>答不上来的按「不会」，它会再出现。</b></p>
+  <div id="fc">
+    <div id="fc-inner">
+      <p id="fc-meta">卡片 1 / 20</p>
+      <p id="fc-q"></p>
+      <div id="fc-a"></div>
+    </div>
+  </div>
+  <div class="btns" id="fc-btn1">
+    <button class="btn pri" onclick="flip()">翻面看答案</button>
+  </div>
+  <div class="btns" id="fc-btn2" style="display:none">
+    <button class="btn" onclick="mark(0)">不会</button>
+    <button class="btn pri" onclick="mark(1)">会了</button>
+  </div>
+</div>
+
+<!-- ============ 6 · 测验 ============ -->
+<div class="view" id="v-quiz">
+  <h2>测验</h2>
+  <p class="lede">12 题。<b>答错的直接记进卡壳本</b>。</p>
+  <div id="quizbox"></div>
+  <p id="sc">已答 0 / 12</p>
+</div>
+
+<!-- ============ 7 · 卡壳本 ============ -->
+<div class="view" id="v-nb">
+  <h2>卡壳记录本</h2>
+  <p class="lede">写「我不懂的是 X」，不要写「这个不会」。<b>说得出不懂什么，才算定位到了。</b>记录存在手机本地。</p>
+  <textarea id="nbin" placeholder="我不懂的是……"></textarea>
+  <div class="btns" style="margin-top:10px">
+    <button class="btn pri" onclick="nbAdd()">存入</button>
+    <button class="btn" onclick="nbCopy()" id="cpbtn">复制全部</button>
+  </div>
+  <ul id="nblist"></ul>
+</div>
+
+</main>
+
+<div id="nav">
+  <button class="on" data-v="dep"><span class="ic">◱</span>Deploy</button>
+  <button data-v="svc"><span class="ic">◇</span>Service</button>
+  <button data-v="err"><span class="ic">⚠</span>易错</button>
+  <button data-v="fix"><span class="ic">⌕</span>排查</button>
+  <button data-v="card"><span class="ic">▤</span>闪卡</button>
+  <button data-v="quiz"><span class="ic">✓</span>测验</button>
+  <button data-v="nb"><span class="ic">✎</span>卡壳</button>
+</div>
+
+<script>
+/* ---------- nav ---------- */
+var TITLES={dep:['Deployment','冲刺 1 · 第一章'],svc:['Service','冲刺 1 · 第二章'],
+  err:['易错点','你写错过的 11 处'],fix:['故障排查','四步定位法'],
+  card:['闪卡','主动回忆'],quiz:['测验','12 题'],nb:['卡壳本','本地存盘']};
+document.getElementById('nav').addEventListener('click',function(e){
+  var b=e.target.closest('button');if(!b)return;
+  var v=b.dataset.v;
+  document.querySelectorAll('#nav button').forEach(function(x){x.classList.remove('on')});
+  b.classList.add('on');
+  document.querySelectorAll('.view').forEach(function(x){x.classList.remove('on')});
+  document.getElementById('v-'+v).classList.add('on');
+  document.getElementById('ttl').textContent=TITLES[v][0];
+  document.getElementById('tsub').textContent=TITLES[v][1];
+  window.scrollTo(0,0);
+});
+
+/* ---------- 易错点 ---------- */
+var ERRS=[
+{t:'apiVersion 写成了 apiService',c:'apiService: v1',
+ w:'这个字段的意思是「用哪个版本的 API」，不是「什么服务」。<br><br>另外记住组的区别：<b>Service 是 v1</b>（核心资源），<b>Deployment 是 apps/v1</b>。写反了 API Server 会告诉你「no matches for kind」。'},
+{t:'用了全角冒号',c:'ports： 80',
+ w:'YAML 只认半角 <b>:</b>，而且<b>冒号后必须有一个空格</b>。<br><br>全角符号报出来的解析错误完全看不懂，跟你的逻辑毫无关系。<b>以后 apply 报了莫名其妙的错，第一反应先 cat -A。</b>'},
+{t:'YAML 里混了 Tab',c:'    \\t targetPort: 80',
+ w:'<b>Tab 在 YAML 里是非法字符</b>，解析器直接拒绝。<br><br>用 <code>cat -A 文件名</code> 检查，行尾 <b>$</b> 是正常换行，<b>^I</b> 就是 Tab。编辑器里把 Tab 设成插入空格可以一劳永逸。'},
+{t:'spec 下面加了 -',c:'spec:\\n- ports:',
+ w:'<b>- 表示「这是数组的一个元素」。</b>spec 下面要放 selector、ports、type 好几个不同字段，它是「一堆属性」，不是「好几个同类东西」。<br><br>判断方法只问一句：<b>这里能不能有好几个？</b><br>Pod 能有好几个容器 → containers 加 -<br>Service 能开好几个端口 → ports 加 -<br>能有好几个 spec 吗 → 不能，不加'},
+{t:'Service 的 selector 多套了一层',c:'selector:\\n  label:\\n    app: web',
+ w:'Service 的 selector 是<b>两层</b>，直接放标签；Deployment 是<b>三层</b>，中间有 matchLabels。<br><br><b>原因比结论重要</b>：Deployment 的 selector 支持复杂表达式（matchExpressions），有好几种匹配方式，所以要多一层区分是哪种。Service 只支持等值匹配，没有第二种可能，那一层就多余了。'},
+{t:'Service 里写了 containerPort',c:'ports:\\n- port: 80\\n  containerPort: 8080',
+ w:'<b>containerPort 是 Pod 的字段</b>，Service 里没有这个东西。Service 里对应作用的叫 <b>targetPort</b>。<br><br>补一个更重要的：Deployment 里那个 containerPort <b>也只是一句声明，纯给人看的</b>。你写成 9999，nginx 照样监听 80，什么都不会变。<b>K8s 从来没校验过任何端口。</b>'},
+{t:'targetPort 填了容器没监听的端口',c:'targetPort: 8080  # nginx 监听的是 80',
+ w:'这个值<b>不是你说了算的，是容器里的程序说了算的</b>。<br><br>你亲手验证过：填 8080 后 <code>get endpoints</code> 显示三个 IP 都在，<b>但端口跟着变成了 :8080</b>，访问直接 Connection refused。<br><br>K8s 为什么校验不了？<b>因为容器是黑盒</b>——它不知道镜像里跑的是什么、监听哪个端口、是不是要读配置才决定。这也正是 readinessProbe 存在的深层原因：<b>看不见里面，只能敲门问。</b>'},
+{t:'template 里漏了 metadata.labels',c:'template:\\n  spec:\\n    containers: ...',
+ w:'<b>这是致命的一处</b>——API Server 会直接拒绝这个对象。<br><br>selector 靠标签认领 Pod，模板里不打标签，等于生出来的 Pod 身上没有身份证，Deployment 自己都认不出来。'},
+{t:'把 ClusterIP 当成主语',c:'"ClusterIP 确定规则去转发到 pod"',
+ w:'<b>这一处你说反过三次，是最该盯的一条。</b><br><br>ClusterIP <b>不做任何事</b>。它 ping 不通、没有网卡拥有它、没有进程监听它。它只是一串<b>被匹配的数字</b>。<br><br>做事的是<b>内核</b>：规则命中 → 掷骰子 → DNAT 改写地址。<br><br>正确说法：「内核里有条规则在等着，包的目标地址凑巧等于那个数字，规则命中，内核把地址改写了。」'},
+{t:'以为 selector 在包到达时工作',c:'"通过 selector 匹配到对应的 pod"',
+ w:'<b>包到达的时候，selector 早就不在场了。</b><br><br>时间线：<br>【很久以前】Controller 用 selector 筛出就绪 Pod → 写成名单 → kube-proxy 读名单 → 写成内核规则<br>【此刻】包来了 → 规则命中 → 掷骰子 → 改写地址<br><br>selector 只在「写规则」阶段用一次就退场。每个包都去查一遍标签？<b>性能上根本不可能。</b>'},
+{t:'用 -l 筛 Endpoints 被骗了',c:'kubectl get endpoints -l kubernetes.io/service-name=svc',
+ w:'<b>这个标签只存在于 EndpointSlice，Endpoints 资源没有它。</b><br><br>所以返回 No resources found，看起来像「名单为空」，其实是你在找一个不存在的东西。你据此判断「因为端口填错了所以没 IP」——<b>结论完全错了</b>。<br><br>教训：<b>命令没报错 ≠ 命令做了你以为的事。</b>输出为空时，先怀疑自己问错了问题。'}
+];
+(function(){
+  var box=document.getElementById('errbox');
+  ERRS.forEach(function(e,i){
+    var d=document.createElement('div');d.className='err';
+    d.innerHTML='<div class="err-h"><div class="no">'+(i+1)+'</div>'+
+      '<div class="t"><b>'+e.t+'</b><span>'+e.c.replace(/\\n/g,' ⏎ ')+'</span></div>'+
+      '<div class="car">▼</div></div>'+
+      '<div class="err-b"><p class="lb">你写的</p>'+
+      '<div class="wrong">'+e.c.replace(/\\n/g,'\n')+'</div>'+
+      '<p class="lb">为什么</p><p class="why">'+e.w+'</p></div>';
+    d.querySelector('.err-h').addEventListener('click',function(){d.classList.toggle('open')});
+    box.appendChild(d);
+  });
+})();
+
+/* ---------- 闪卡 ---------- */
+var CARDS=[
+['Deployment 的 apiVersion 是什么？为什么不是 v1？','<b>apps/v1</b>。Deployment 属于 apps 这个 API 组，不是核心组。Service、Pod、ConfigMap 才是 <b>v1</b>。'],
+['template 里面为什么还要再套一层 spec？','因为 <b>template 是 Pod 模板</b>，它内部结构必须长得跟一个完整的 Pod 一模一样。Pod 有自己的 metadata 和 spec，所以模板里两层都要有。'],
+['template.metadata 里为什么只能写 labels，不能写 name？','<b>模具上只能刻「可以重复的东西」</b>。刻死 name 会让 3 个 Pod 同名，而同 namespace 下 name 必须唯一。labels 允许重复，正是我们要的。'],
+['requests 和 limits 分别决定什么？','<b>requests 决定调度</b>（调度器按它找有空间的节点），<b>limits 是运行时硬上限</b>。内存超 limits → OOMKilled；CPU 超 → 只限流不杀。'],
+['readinessProbe 和 livenessProbe 失败后，分别会怎样？','<b>readiness 失败</b>：从 Endpoints 名单摘掉，不接流量，<b>容器继续活着</b>。<br><b>liveness 失败</b>：<b>杀掉容器重启</b>。'],
+['readinessProbe 除了「不接流量」，还有什么更重要的作用？','<b>它是滚动更新的安全阀。</b>新 Pod 不 Ready，流水线就卡住，旧 Pod 一个都不会被删，线上服务完全不受影响。没有它，K8s 会删光健康的旧 Pod。'],
+['Pod 状态显示 Completed，是什么意思？','<b>容器正常退出了</b>（退出码 0）。对 Job 是成功，对 Deployment 是灾难——会被不停重建，最后 CrashLoopBackOff。<br>对比：<b>Error = 崩了</b>，Completed = 干完活退出了。'],
+['ClusterIP 是哪台机器的 IP？','<b>没有任何机器拥有它。</b>ping 不通，ip addr 里找不到，没有进程监听。它只是一串<b>被内核规则匹配</b>的数字。'],
+['Service 不通，第一条该跑什么命令？','<b>kubectl get endpoints &lt;名字&gt; -n &lt;ns&gt;</b><br>名单是唯一说真话的地方，它把问题一刀切成两半。<b>注意别加 -l kubernetes.io/service-name，那个标签只在 EndpointSlice 上。</b>'],
+['名单为空 vs targetPort 填错，客户端报错有什么区别？','<b>没有区别，两个都是 Connection refused。</b><br>这正是为什么必须查 endpoints——报错本身没有诊断价值，名单是唯一能分开这两种情况的地方。'],
+['targetPort 填错时，endpoints 会显示什么？','<b>三个 IP 都在，但端口跟着变了</b>（比如 10.42.0.204:8080）。K8s 无从校验，照样放行。'],
+['三个 port 分别归谁管？','<b>nodePort</b> 归节点主机（30000–32767），<b>port</b> 归 Service 自己（你随便定），<b>targetPort</b> 归容器里的程序（<b>不是你说了算</b>）。'],
+['Service 既然不接收数据包，port 为什么还必须设？','<b>port 不是被监听的端口，是被匹配的条件。</b>内核规则的匹配条件是「目标IP + 目标端口」两个一起。没有它，规则不知道哪些包该改写。'],
+['为什么 Service 的 selector 没有 matchLabels 这一层？','<b>能力不同</b>。Deployment 的 selector 支持复杂表达式（matchExpressions），有好几种匹配方式，要多一层区分；Service 只支持等值匹配，没有第二种可能。'],
+['三个后端时，iptables 前两条的 probability 为什么是 0.333 和 0.5？','<b>规则是顺序匹配的。</b>第一条命中 33.3% 就跳走，剩下 66.7% 才走到第二条。要让它也占总量 1/3：1/3 ÷ 2/3 = <b>0.5</b>。第三条兜底。'],
+['为什么 gRPC 服务的负载常常严重不均？扩容能救吗？','<b>DNAT 只在建连接时发生一次。</b>长连接连上就固定了，10 个连接分 3 个 Pod 容易变 7:2:1。<b>扩容救不了</b>——新 Pod 起来了但没有新连接进来。'],
+['NodePort 类型的 Service 为什么还有 CLUSTER-IP？','<b>四种 type 是递进的，不是四选一。</b>NodePort 同时也是 ClusterIP。在 iptables 里两者最后跳到<b>同一条 KUBE-SVC 链</b>，只是入口不同。'],
+['Service 和 Deployment 的 YAML 里，为什么从不出现对方的名字？','<b>松耦合</b>——唯一联系是碰巧筛中同一批 Pod。由此可以做灰度发布（两个版本共用一个 Service）、顺序无关创建、一批 Pod 两种暴露方式。'],
+['判断一个 YAML 字段该不该加 - ，用什么方法？','只问一句：<b>这里能不能有好几个？</b><br>Pod 能有多个容器 → containers 加 -<br>Service 能开多个端口 → ports 加 -<br>能有好几个 spec 吗 → 不能，不加'],
+['包的目标地址在第几步变的？被谁改的？凭什么挑中那个 Pod？','<b>第 4 步</b>，被<b>内核（netfilter）</b>用 DNAT 改的，凭<b>iptables 里的 probability 掷骰子随机挑</b>。<br><b>主语是内核，不是 ClusterIP。</b>']
+];
+var order=[],ci=0;
+function initCards(){order=CARDS.map(function(_,i){return i});draw()}
+function draw(){
+  if(!order.length){document.getElementById('fc-q').textContent='全部过完了。';
+    document.getElementById('fc-meta').textContent='完成';
+    document.getElementById('fc-a').classList.remove('show');
+    document.getElementById('fc-btn1').innerHTML='<button class="btn pri" onclick="initCards()">再来一轮</button>';
+    document.getElementById('fc-btn2').style.display='none';
+    document.getElementById('fc-btn1').style.display='flex';return}
+  if(ci>=order.length)ci=0;
+  var c=CARDS[order[ci]];
+  document.getElementById('fc-meta').textContent='剩余 '+order.length+' 张';
+  document.getElementById('fc-q').textContent=c[0];
+  document.getElementById('fc-a').innerHTML=c[1];
+  document.getElementById('fc-a').classList.remove('show');
+  document.getElementById('fc-btn1').style.display='flex';
+  document.getElementById('fc-btn2').style.display='none';
+}
+function flip(){document.getElementById('fc-a').classList.add('show');
+  document.getElementById('fc-btn1').style.display='none';
+  document.getElementById('fc-btn2').style.display='flex'}
+function mark(ok){
+  if(ok){order.splice(ci,1)}else{ci++}
+  draw();window.scrollTo(0,0);
+}
+initCards();
+
+/* ---------- 测验 ---------- */
+var QS=[
+{q:'template.metadata 里为什么不能写 name？',
+ o:['K8s 语法不支持','会让 3 个 Pod 同名，而 name 必须唯一','name 只能写在 spec 里','会和 Deployment 的 name 冲突'],a:1,
+ e:'<b>模具上只能刻可以重复的东西。</b>刻死 name，冲压出的 3 个 Pod 会全叫同一个名字，同 namespace 下非法。所以 Pod 名字由 Deployment 自动生成。labels 能写，因为标签本来就允许重复。'},
+{q:'内存用量超过 limits 会怎样？CPU 超过呢？',
+ o:['都被杀掉重启','内存被 OOMKilled，CPU 只被限流','都只是限流','都会导致 Pod Pending'],a:1,
+ e:'<b>两种资源处理方式不同。</b>内存超 limits 直接 OOMKilled；CPU 超只会被限流降速，不杀进程。而 requests 管的是<b>调度</b>——凑不出资源会一直 Pending。'},
+{q:'Pod 状态是 Completed，RESTARTS 一路涨。什么原因？',
+ o:['镜像拉取失败','容器里没有持续运行的前台进程，正常退出了','内存不足被杀','探针配置错误'],a:1,
+ e:'<b>Completed = 正常退出（退出码 0）。</b>busybox 默认命令是 sh，没有输入就立刻结束。Deployment 要保证 3 个 Pod 活着，就不停重建，最后 CrashLoopBackOff。<br>对比：<b>Error 才是崩了。</b>'},
+{q:'readinessProbe 失败，滚动更新会怎样？',
+ o:['旧 Pod 全被删掉，服务中断','流水线卡住，旧 Pod 一个都不删','Deployment 自动回滚','新旧 Pod 各承担一半流量'],a:1,
+ e:'<b>这是 readiness 最重要的价值——滚动更新的安全阀。</b>逻辑是「起 1 个新的 → 等它 Ready → 才删 1 个旧的」。新的永远不 Ready，就永远卡在第一步，线上服务完全不受影响。'},
+{q:'ClusterIP 10.43.86.194 属于哪台机器？',
+ o:['跑着 Pod 的节点','控制面节点','没有任何机器拥有它','kube-proxy 所在的机器'],a:2,
+ e:'<b>纯虚拟地址。</b>ping 不通、ip addr 里找不到、没有进程监听。它只是一串被内核规则匹配的数字——包的目标地址等于它，规则命中，然后地址被 DNAT 改写成真实的 Pod IP。'},
+{q:'Service 不接收数据包，那 port 为什么还必须设？',
+ o:['为了兼容旧版本 K8s','它是内核规则的匹配条件之一','给 kube-proxy 监听用','纯粹是文档用途，可以省略'],a:1,
+ e:'<b>port 不是被监听的端口，是被匹配的条件。</b>规则的匹配条件是「目标IP + 目标端口」两个一起。同一个 ClusterIP，:80 和 :443 可以指向不同的容器端口——这就是 ports 为什么是数组。'},
+{q:'targetPort 填成了容器没监听的端口，endpoints 会显示什么？',
+ o:['空的','三个 IP 都在，但端口变成了填错的那个','Service 创建失败','IP 在，端口显示为 0'],a:1,
+ e:'<b>K8s 无从校验 targetPort。</b>它不知道容器里跑什么、监听哪个端口，所以照样把就绪 Pod 写进名单，端口跟着 targetPort 走。这就是「名单有 IP 但访问不通」的现场。'},
+{q:'「名单为空」和「targetPort 填错」，客户端看到的报错有什么区别？',
+ o:['前者是 host not found，后者是 refused','前者 timeout，后者 refused','完全一样，都是 Connection refused','前者无响应，后者返回 502'],a:2,
+ e:'<b>两个报错完全一样。</b>名单空时 kube-proxy 写了 REJECT 规则；targetPort 错时包被送到 Pod 但没进程接。<br><b>所以报错本身没有诊断价值</b>——这正是为什么第一条命令永远是查 endpoints，它是唯一能分开这两种情况的地方。'},
+{q:'包到达的那一刻，selector 在做什么？',
+ o:['实时匹配 Pod 标签，挑出后端','什么都不做，它早就退场了','校验目标端口','更新 Endpoints 名单'],a:1,
+ e:'<b>selector 只在「写规则」阶段用一次。</b>Controller 用它筛出就绪 Pod 写成名单，kube-proxy 把名单翻译成内核规则——这些都发生在包到达之前很久。<br>每个包都去查一遍标签？<b>性能上根本不可能。</b>'},
+{q:'三个后端时，iptables 第二条规则的 probability 为什么是 0.5 而不是 0.333？',
+ o:['iptables 精度问题','规则顺序匹配，第二条只在第一条没命中时才被考虑','第二个 Pod 权重更高','0.5 是 K8s 默认值'],a:1,
+ e:'<b>顺序匹配是关键。</b>第一条命中 33.3% 就跳走，剩下 66.7% 才走到第二条。要让它也占总量的 1/3：1/3 ÷ 2/3 = 0.5。第三条无条件兜底，剩多少收多少。'},
+{q:'kube-proxy 在流量转发中做什么？',
+ o:['接收流量并转发给 Pod','只把名单翻译成内核规则，不碰数据包','做健康检查决定哪个 Pod 可用','为 Service 分配 ClusterIP'],a:1,
+ e:'<b>它只是个规则写手。</b>监听 EndpointSlice 变化，往内核写 iptables 规则，之后就没它的事了。真正改写数据包的是 netfilter。<br>所以它挂掉时，<b>已有规则还在、旧流量照走</b>，但新变更不再生效——非常隐蔽的一类故障。'},
+{q:'为什么 Service 的 YAML 里从来不出现 Deployment 的名字？',
+ o:['K8s 会自动关联同名对象','它们靠标签松耦合，唯一联系是筛中同一批 Pod','Service 通过 namespace 自动发现','写了也可以，只是习惯不写'],a:1,
+ e:'<b>松耦合是 K8s 最核心的设计。</b>由此可以做到：灰度发布（两个版本的 Deployment 共用一个 Service，按副本数比例分流量，Service 一个字不改）、先建 Service 后建 Deployment、一批 Pod 两种暴露方式。'}
+];
+(function(){
+  var box=document.getElementById('quizbox'),sc=document.getElementById('sc'),n=0,ok=0;
+  QS.forEach(function(it,qi){
+    var d=document.createElement('div');d.className='q';
+    var h='<p class="qn">第 '+(qi+1)+' 题</p><p class="qt">'+it.q+'</p><div class="opts">';
+    it.o.forEach(function(t,oi){h+='<div class="opt" data-q="'+qi+'" data-o="'+oi+'">'+t+'</div>'});
+    h+='</div><div class="exp" id="e'+qi+'">'+it.e+'</div>';
+    d.innerHTML=h;box.appendChild(d);
+  });
+  box.addEventListener('click',function(e){
+    var el=e.target.closest('.opt');if(!el)return;
+    var p=el.parentNode;if(p.dataset.done)return;p.dataset.done='1';
+    var qi=+el.dataset.q,oi=+el.dataset.o,r=QS[qi].a;n++;
+    if(oi===r){el.classList.add('ok');ok++}
+    else{el.classList.add('no');p.children[r].classList.add('rev')}
+    document.getElementById('e'+qi).classList.add('show');
+    sc.textContent='已答 '+n+' / 12 ｜ 答对 '+ok;
+    if(n===12)sc.textContent+=ok>=10?'　可以进 Ingress 了':(ok>=7?'　错的回去重看对应章节':'　这一轮没过，重做一遍');
+  });
+})();
+
+/* ---------- 卡壳本 ---------- */
+var NB=[];
+try{NB=JSON.parse(localStorage.getItem('k8s_nb')||'[]')}catch(e){NB=[]}
+function nbSave(){try{localStorage.setItem('k8s_nb',JSON.stringify(NB))}catch(e){}}
+function nbRender(){
+  var l=document.getElementById('nblist');l.innerHTML='';
+  NB.forEach(function(it,i){
+    var li=document.createElement('li');
+    li.innerHTML=(i+1)+'. '+it.t.replace(/</g,'&lt;')+'<span class="dt">'+it.d+'</span>'+
+      '<span class="x" data-i="'+i+'">×</span>';
+    l.appendChild(li);
+  });
+}
+document.getElementById('nblist').addEventListener('click',function(e){
+  if(!e.target.classList.contains('x'))return;
+  NB.splice(+e.target.dataset.i,1);nbSave();nbRender();
+});
+function nbAdd(){
+  var v=document.getElementById('nbin').value.trim();if(!v)return;
+  var d=new Date(),p=function(x){return x<10?'0'+x:x};
+  NB.push({t:v,d:d.getFullYear()+'-'+p(d.getMonth()+1)+'-'+p(d.getDate())+' '+p(d.getHours())+':'+p(d.getMinutes())});
+  document.getElementById('nbin').value='';nbSave();nbRender();
+}
+function nbCopy(){
+  var b=document.getElementById('cpbtn');
+  if(!NB.length){b.textContent='还没有记录';setTimeout(function(){b.textContent='复制全部'},1400);return}
+  var txt=NB.map(function(it,i){return (i+1)+'. '+it.t+'  ['+it.d+']'}).join('\n');
+  var done=function(){b.textContent='已复制 ✓';setTimeout(function(){b.textContent='复制全部'},1400)};
+  if(navigator.clipboard&&navigator.clipboard.writeText){
+    navigator.clipboard.writeText(txt).then(done,function(){fb(txt,done)})
+  }else{fb(txt,done)}
+}
+function fb(txt,done){
+  var ta=document.createElement('textarea');ta.value=txt;ta.style.position='fixed';ta.style.opacity='0';
+  document.body.appendChild(ta);ta.select();
+  try{document.execCommand('copy');done()}catch(e){}
+  document.body.removeChild(ta);
+}
+nbRender();
+</script>
+</body>
+</html>

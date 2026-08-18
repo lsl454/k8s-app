@@ -1,0 +1,11 @@
+{
+  "appId": "com.lsl.k8sreview",
+  "appName": "K8s复盘器",
+  "webDir": "www",
+  "server": {
+    "androidScheme": "https"
+  },
+  "android": {
+    "allowMixedContent": true
+  }
+}
